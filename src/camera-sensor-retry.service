@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry OV05C10 camera sensor probe (SVP7500 bridge boot-race workaround)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/camera-sensor-retry.sh
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=multi-user.target

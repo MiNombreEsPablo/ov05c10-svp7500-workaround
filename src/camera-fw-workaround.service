@@ -1,0 +1,19 @@
+# Workaround for the SVP7500 fw 84.89 stream-on crash (intel/ipu6-drivers#426):
+# GPIO power-cycle the OV05C10 once after boot, before anything streams.
+# See the README of this repo for the full explanation.
+#
+# NOTE: the resident gpioset processes in this unit's cgroup hold the sensor
+# power lines. Stopping this unit cuts sensor power (and stops v4l2-relayd via
+# its Requires=). Re-run with: systemctl restart camera-fw-workaround v4l2-relayd
+[Unit]
+Description=OV05C10 sensor power-cycle (SVP7500 fw stream-on crash workaround)
+After=multi-user.target camera-sensor-retry.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=8min
+ExecStart=/usr/local/sbin/camera-fw-workaround.sh
+
+[Install]
+WantedBy=multi-user.target
