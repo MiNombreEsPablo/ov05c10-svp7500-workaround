@@ -39,7 +39,18 @@ if ! gpioset --help 2>&1 | grep -q -- '--toggle'; then
     exit 1
 fi
 
+if modprobe -c 2>/dev/null | grep -qE '^(blacklist intel_cvs$|install intel_cvs )'; then
+    echo "ERROR: intel_cvs is blacklisted (see /etc/modprobe.d/). On kernels that"
+    echo "ship it, the sensor only appears through intel_cvs. Remove the blacklist,"
+    echo "reboot, and re-run this installer."
+    exit 1
+fi
+
 # --- install -----------------------------------------------------------------
+install -d /usr/local/lib/camera-workaround
+install -m 0644 "$DIR/camera-cvs-check.sh"         /usr/local/lib/camera-workaround/camera-cvs-check.sh
+install -m 0644 "$DIR/99-svp7500-camera.rules"     /etc/udev/rules.d/99-svp7500-camera.rules
+udevadm control --reload 2>/dev/null || true
 install -m 0755 "$DIR/camera-sensor-retry.sh"      /usr/local/sbin/camera-sensor-retry.sh
 install -m 0755 "$DIR/camera-fw-workaround.sh"     /usr/local/sbin/camera-fw-workaround.sh
 install -m 0644 "$DIR/camera-sensor-retry.service" /etc/systemd/system/camera-sensor-retry.service
@@ -68,9 +79,13 @@ systemctl enable $units
 # Apply to the RUNNING boot too: run the retry + cycle now (the gpioset power
 # holder ends up in the service cgroup), then bring the relay up so apps see
 # the camera without a reboot.
-systemctl start camera-sensor-retry.service
-systemctl start camera-fw-workaround.service
-[ -n "$have_relay" ] && systemctl start v4l2-relayd.service
+# Skipped when the workaround is already active: re-running it would cut
+# sensor power under any app that is streaming right now.
+if ! systemctl is-active --quiet camera-fw-workaround.service; then
+    systemctl start camera-sensor-retry.service
+    systemctl start camera-fw-workaround.service
+    [ -n "$have_relay" ] && systemctl start v4l2-relayd.service
+fi
 
 echo
 echo "Installed and active. Check:   systemctl status camera-fw-workaround"

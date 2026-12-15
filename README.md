@@ -44,7 +44,9 @@ The installer sets up:
    to bind, detaches the kernel camera stack, power-cycles the sensor via
    GPIO, and reattaches the driver. Resident `gpioset` processes owned by this
    service hold the sensor's power lines from then on.
-3. **A drop-in on `v4l2-relayd@.service`** (if v4l2-relayd is installed) so
+3. **A udev rule** that keeps USB autosuspend off for the SVP7500 bridge
+   (the firmware also wedges when resuming from autosuspend).
+4. **A drop-in on `v4l2-relayd@.service`** (if v4l2-relayd is installed) so
    the camera relay — and therefore every app — cannot touch the camera
    before the power-cycle has completed.
 
@@ -62,6 +64,13 @@ works.
 - `gpioset` from **libgpiod v2** (`libgpiod-utils` on Fedora, `gpiod` on
   Ubuntu ≥ 24.04) and `i2ctransfer` (`i2c-tools`).
 - systemd.
+- **`intel_cvs` must not be blacklisted.** Newer kernels (Fedora ≥ 7.1.13)
+  ship an in-tree `intel_cvs` driver that adds an "Intel CVS" step between
+  the sensor and the IPU6 and is the only thing that creates the sensor's
+  I2C device. Older ipu6-camera-hal builds (≤ 20250627) showed black frames
+  with it loaded; the fix is **ipu6-camera-hal ≥ 20260925**, not blacklisting
+  `intel_cvs` (that makes the sensor disappear entirely). The installer and
+  both services refuse to run and say so if it is blacklisted.
 
 ## Install
 
@@ -101,8 +110,26 @@ that reboot the stock crashing behavior is back.
   ACPI dependency handling) and harmless — the sensor driver treats all of
   its resources as optional. Side effect: the privacy LED that normally lights
   up during streaming is not driven by the kernel.
-- Kernel updates are fine — the workaround uses only stable sysfs/GPIO/I2C
-  interfaces, no compiled code.
+- Kernel updates are usually fine — the workaround uses only sysfs/GPIO/I2C
+  interfaces, no compiled code. Kernel changes to the camera chain itself
+  can still matter (see the `intel_cvs` note under Requirements).
+- The sensor driver is detached/reattached through sysfs `unbind`/`bind`
+  rather than `modprobe -r`, which could fail with "module in use" during
+  boot while the media graph still held a reference.
+- Some values are specific to the Dell PB14250 wiring (`INT3472:0c`, the
+  `usbio-i2c.1` adapter, GPIO pins 1 and 17). Check them against your
+  DSDT if you have a different model with the same parts.
+
+## Troubleshooting
+
+- `camera-fw-workaround` log says **"intel_cvs blocked"** or **"intel_cvs
+  not loaded"**: remove any `intel_cvs` blacklist in `/etc/modprobe.d/`,
+  reboot.
+- Camera listed but **black frames** in every app: check
+  `cat /sys/class/video4linux/v4l-subdev*/name` for "Intel CVS"; if present,
+  update ipu6-camera-hal (≥ 20260925).
+- **"sensor never bound"**: the bridge wedged at boot and the retries did
+  not recover it — reboot.
 
 ## How it works, technically
 
