@@ -25,17 +25,26 @@ SENSOR_DIR=/sys/bus/i2c/drivers/ov05c10/i2c-OVTI05C1:00
 
 log() { echo "camera-fw-workaround: $*"; }
 
+. /usr/local/lib/camera-workaround/camera-cvs-check.sh
+
+# -- 0. fail fast if intel_cvs is blocked: the sensor can never appear -------
+cvs_check || { log "intel_cvs blocked — giving up"; exit 1; }
+
 # -- 1. wait for the boot-race retry to get the sensor bound once ------------
 bound=""
 for i in $(seq 1 120); do
     [ -d "$SENSOR_DIR" ] && { bound=1; break; }
+    # sensor client is created by intel_cvs; if it never loaded, stop waiting
+    if [ "$i" -ge 30 ] && [ ! -e /sys/bus/i2c/devices/i2c-OVTI05C1:00 ] && ! cvs_loaded; then
+        log "sensor i2c client missing and intel_cvs not loaded — giving up"; exit 1
+    fi
     sleep 2
 done
 [ -z "$bound" ] && { log "sensor never bound (boot wedge unrecovered) — giving up"; exit 1; }
 log "sensor bound after boot; detaching kernel stack"
 
 # -- 2. detach: sensor module out, int3472 unbound (one-way per boot) --------
-modprobe -r ov05c10 || { log "modprobe -r ov05c10 failed"; exit 1; }
+echo i2c-OVTI05C1:00 > /sys/bus/i2c/drivers/ov05c10/unbind || { log "sysfs unbind ov05c10 failed"; exit 1; }
 if [ -e /sys/bus/platform/drivers/int3472-discrete/INT3472:0c ]; then
     echo INT3472:0c > /sys/bus/platform/drivers/int3472-discrete/unbind 2>/dev/null \
         || { log "int3472 unbind failed"; exit 1; }
@@ -72,7 +81,7 @@ case $out in
 esac
 
 # -- 4. reload the sensor driver (works without int3472: all deps optional) --
-modprobe ov05c10 || { log "modprobe ov05c10 failed"; exit 1; }
+echo i2c-OVTI05C1:00 > /sys/bus/i2c/drivers/ov05c10/bind || { log "sysfs bind ov05c10 failed"; exit 1; }
 bound=""
 for i in $(seq 1 15); do
     [ -d "$SENSOR_DIR" ] && { bound=1; break; }
