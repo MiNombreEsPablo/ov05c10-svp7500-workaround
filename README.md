@@ -49,6 +49,15 @@ The installer sets up:
 4. **A drop-in on `v4l2-relayd@.service`** (if v4l2-relayd is installed) so
    the camera relay — and therefore every app — cannot touch the camera
    before the power-cycle has completed.
+5. **A udev rule that hides the raw IPU6 nodes from your desktop session**
+   (only installed together with the v4l2-relayd drop-in). The relay is the
+   camera; the ~48 "Intel IPU6 ISYS Capture" nodes behind it are internal
+   pipeline endpoints. Without the rule, apps that read `/dev/video*` directly
+   (Teams/Edge, Chrome) list dozens of unusable "ipu6" cameras, and libcamera
+   (through PipeWire) offers the raw sensor as a second, untuned "Built-in
+   Front Camera" (washed-out, sepia colors) that competes with the relay for
+   the sensor. The rule only removes the per-user (`uaccess`) ACLs; the relay
+   and the workaround run as root and are unaffected.
 
 The whole dance takes a few seconds during boot; afterwards the camera just
 works.
@@ -81,7 +90,8 @@ sudo ./install.sh
 ```
 
 The installer also applies the workaround to the running boot, so the camera
-should work immediately — test it with any camera app, or:
+should work immediately — test it with any camera app (pick
+**"Intel MIPI Camera"**), or:
 
 ```
 systemctl status camera-fw-workaround   # should be active (exited), SUCCESS in the log
@@ -116,6 +126,9 @@ that reboot the stock crashing behavior is back.
 - The sensor driver is detached/reattached through sysfs `unbind`/`bind`
   rather than `modprobe -r`, which could fail with "module in use" during
   boot while the media graph still held a reference.
+- Hiding the raw IPU6 nodes relies on systemd-logind `uaccess` ACLs (the
+  default on Fedora/Ubuntu desktops). If your user is in the `video` group,
+  it can still open them through group permissions.
 - Some values are specific to the Dell PB14250 wiring (`INT3472:0c`, the
   `usbio-i2c.1` adapter, GPIO pins 1 and 17). Check them against your
   DSDT if you have a different model with the same parts.
@@ -130,6 +143,18 @@ that reboot the stock crashing behavior is back.
   update ipu6-camera-hal (≥ 20260925).
 - **"sensor never bound"**: the bridge wedged at boot and the retries did
   not recover it — reboot.
+- **Many "ipu6" entries (or a "Built-in Front Camera") in an app's camera
+  list**: the raw IPU6 nodes are still accessible to your user. Check that
+  `/etc/udev/rules.d/71-hide-ipu6-raw.rules` exists (it is skipped when
+  v4l2-relayd is missing) and that `getfacl /dev/media*` shows no
+  `user:<you>` entry on the ipu6 media device; re-run the installer or reboot.
+- **"Intel MIPI Camera" is black in a browser using PipeWire for cameras**
+  (e.g. Edge/Chrome with `--enable-features=WebRtcPipeWireCamera`): PipeWire
+  (seen with 1.6.12) fails to negotiate the v4l2loopback relay device when the
+  app asks for a frame rate (`no more input formats` in
+  `journalctl --user -u pipewire`), and the app stays black even after
+  switching cameras. Leave that feature off so the browser opens
+  `/dev/video*` directly; the udev rule keeps the list clean.
 
 ## How it works, technically
 

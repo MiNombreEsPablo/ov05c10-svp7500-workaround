@@ -1,7 +1,8 @@
 #!/bin/bash
 # Install the OV05C10 / SVP7500 camera workaround: a one-shot post-boot sensor
 # power-cycle service, a boot-race probe-retry service, and (if v4l2-relayd is
-# present) an ordering drop-in so no app can touch the camera before the cycle.
+# present) an ordering drop-in so no app can touch the camera before the cycle,
+# plus a udev rule hiding the raw IPU6 nodes from desktop sessions.
 # Run: sudo ./install.sh
 set -euo pipefail
 
@@ -65,6 +66,25 @@ if systemctl list-unit-files --no-legend 'v4l2-relayd*' 2>/dev/null | grep -q v4
     systemctl unmask v4l2-relayd 2>/dev/null || true
     units="$units v4l2-relayd.service"
     have_relay=1
+
+    # Hide the raw IPU6 nodes from desktop sessions: the relay is the camera.
+    # (Only with the relay: without it, libcamera in the user session is the
+    # only way to reach the sensor and needs these nodes.)
+    install -m 0644 "$DIR/71-hide-ipu6-raw.rules" /etc/udev/rules.d/71-hide-ipu6-raw.rules
+    udevadm control --reload 2>/dev/null || true
+    # The rule applies from the next boot; drop ACLs already granted now.
+    if command -v setfacl >/dev/null; then
+        for d in /sys/class/video4linux/video*; do
+            case "$(cat "$d/name" 2>/dev/null)" in
+                "Intel IPU6 ISYS Capture"*) setfacl -b "/dev/${d##*/}" || true ;;
+            esac
+        done
+        for m in /sys/bus/media/devices/media*; do
+            if [ "$(cat "$m/model" 2>/dev/null)" = ipu6 ]; then
+                setfacl -b "/dev/${m##*/}" || true
+            fi
+        done
+    fi
 else
     echo "note: v4l2-relayd not found — skipping the relay ordering drop-in."
     echo "      Make sure nothing opens the camera before camera-fw-workaround"

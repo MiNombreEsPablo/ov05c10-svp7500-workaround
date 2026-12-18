@@ -1,0 +1,14 @@
+# Keep desktop sessions away from the raw Intel IPU6 nodes when v4l2-relayd
+# provides the camera ("Intel MIPI Camera"). Installed only together with the
+# v4l2-relayd drop-in; the relay and camera-fw-workaround run as root and do
+# not need the per-user (uaccess) ACLs this removes.
+#
+# Without it, apps that read /dev/video* directly (e.g. Edge/Teams, Chrome)
+# list ~48 unusable "ipu6" entries, and libcamera (via PipeWire) offers the
+# raw sensor as a second, untuned "Built-in Front Camera" that competes with
+# the relay for the sensor.
+#
+# Must sort after 70-uaccess.rules (adds the tag) and before
+# 73-seat-late.rules (applies the ACLs).
+SUBSYSTEM=="video4linux", ATTR{name}=="Intel IPU6 ISYS Capture*", TAG-="uaccess"
+SUBSYSTEM=="media", ATTR{model}=="ipu6", TAG-="uaccess"

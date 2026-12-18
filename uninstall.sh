@@ -15,7 +15,8 @@ rm -f /usr/local/sbin/camera-fw-workaround.sh \
       /etc/systemd/system/camera-fw-workaround.service \
       /etc/systemd/system/camera-sensor-retry.service \
       /etc/systemd/system/v4l2-relayd@.service.d/wait-for-workaround.conf \
-      /etc/udev/rules.d/99-svp7500-camera.rules
+      /etc/udev/rules.d/99-svp7500-camera.rules \
+      /etc/udev/rules.d/71-hide-ipu6-raw.rules
 rm -rf /usr/local/lib/camera-workaround
 rmdir /etc/systemd/system/v4l2-relayd@.service.d 2>/dev/null || true
 
