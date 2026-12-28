@@ -209,6 +209,11 @@ that reboot the stock crashing behavior is back.
 - Camera listed but **black frames** in every app: check
   `cat /sys/class/video4linux/v4l-subdev*/name` for "Intel CVS"; if present,
   update ipu6-camera-hal (≥ 20260925).
+- **No picture on the first boot after a kernel update**, with
+  `Failed to open PSYS` in `journalctl -u 'v4l2-relayd@*'`: akmods built
+  `intel_ipu6_psys` too late for it to autoload. The workaround loads it before
+  the relay starts; to recover by hand:
+  `sudo modprobe intel_ipu6_psys && sudo systemctl restart v4l2-relayd@icamerasrc`.
 - **"sensor never bound"**: the bridge wedged at boot and the retries did
   not recover it — reboot.
 - **"giving up before touching the sensor"**: a hardware value could not be
