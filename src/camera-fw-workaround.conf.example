@@ -1,0 +1,16 @@
+# /etc/camera-fw-workaround.conf — optional overrides (shell syntax).
+# Not needed on a validated model. On other models, set the values you
+# verified against your DSDT (README, "Other models"), then check with:
+#   sudo /usr/local/sbin/camera-fw-workaround.sh --check
+#
+# INT3472 power-control device of the sensor (ACPI _DEP of OVTI05C1):
+#INT3472_DEV=INT3472:0c
+#
+# Bridge GPIO pins from the INT3472 _DSM (byte 1 of each entry = pin,
+# byte 0 = type): type 0x12 = handshake (power), the sensor's reset line.
+#PIN_HANDSHAKE=1
+#PIN_RESET=17
+#
+# Rarely needed: the i2c bus number of the sensor and the bridge gpiochip.
+#SENSOR_I2C_BUS=18
+#SENSOR_GPIOCHIP=gpiochip1

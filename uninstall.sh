@@ -17,10 +17,12 @@ rm -f /usr/local/sbin/camera-fw-workaround.sh \
       /etc/systemd/system/v4l2-relayd@.service.d/wait-for-workaround.conf \
       /etc/udev/rules.d/99-svp7500-camera.rules \
       /etc/udev/rules.d/71-hide-ipu6-raw.rules
-rm -rf /usr/local/lib/camera-workaround
+rm -rf /usr/local/lib/camera-workaround /run/camera-fw-workaround
 rmdir /etc/systemd/system/v4l2-relayd@.service.d 2>/dev/null || true
 
 systemctl daemon-reload
 
 echo "Workaround removed. Reboot to restore the default camera stack"
 echo "(which will crash at first use again until fixed firmware ships)."
+[ -e /etc/camera-fw-workaround.conf ] && echo "Kept your /etc/camera-fw-workaround.conf (delete it by hand if unwanted)."
+true

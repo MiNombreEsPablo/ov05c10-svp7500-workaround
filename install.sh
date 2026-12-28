@@ -2,11 +2,21 @@
 # Install the OV05C10 / SVP7500 camera workaround: a one-shot post-boot sensor
 # power-cycle service, a boot-race probe-retry service, and (if v4l2-relayd is
 # present) an ordering drop-in so no app can touch the camera before the cycle,
-# plus a udev rule hiding the raw IPU6 nodes from desktop sessions.
-# Run: sudo ./install.sh
+# plus a udev rule hiding the raw IPU6 nodes from desktop sessions. Refuses
+# unvalidated models or bridge firmware unless --force (README, "Other models").
+# Run: sudo ./install.sh [--force]
+#   --force  install on a model / bridge firmware that is not validated
+#            (read "Other models" in the README first)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)/src"
+FORCE=""
+for a in "$@"; do
+    case $a in
+        --force) FORCE=1 ;;
+        *) echo "usage: sudo ./install.sh [--force]"; exit 1 ;;
+    esac
+done
 
 [ "$(id -u)" = 0 ] || { echo "Please run as root: sudo ./install.sh"; exit 1; }
 
@@ -19,6 +29,7 @@ fi
 
 missing=""
 command -v gpioset     >/dev/null || missing="$missing gpioset"
+command -v gpioinfo    >/dev/null || missing="$missing gpioinfo"
 command -v i2ctransfer >/dev/null || missing="$missing i2ctransfer"
 if [ -n "$missing" ]; then
     echo "ERROR: required tools missing:$missing"
@@ -47,9 +58,50 @@ if modprobe -c 2>/dev/null | grep -qE '^(blacklist intel_cvs$|install intel_cvs 
     exit 1
 fi
 
+# Model + bridge firmware gate, and show what the workaround will use.
+# shellcheck source=src/camera-discover.sh
+. "$DIR/camera-discover.sh"
+# shellcheck disable=SC1091
+[ -r /etc/camera-fw-workaround.conf ] && . /etc/camera-fw-workaround.conf
+fw=$(bridge_fw || echo none)
+echo "Model:           $(product_name)"
+echo "Bridge firmware: $fw (SVP7500 bcdDevice; known affected: $AFFECTED_BRIDGE_FW)"
+gate=""
+if ! is_validated_model; then
+    echo "!! This model is not validated (validated: $VALIDATED_PRODUCTS)."
+    gate=1
+fi
+if [ "$fw" = none ]; then
+    echo "ERROR: no Synaptics SVP7500 bridge (USB 06cb:0701) found — this workaround"
+    echo "does not apply to this machine."
+    exit 1
+elif ! is_affected_fw; then
+    echo "!! Bridge firmware $fw is not known to be affected. It may be fixed, in"
+    echo "   which case you do not need this workaround: test the stock camera first."
+    gate=1
+fi
+CAMERA_RUN_DIR=$(mktemp -d)
+if INT3472=$(find_int3472) && BUS=$(find_sensor_bus) && CHIP=$(find_gpiochip) \
+        && resolve_pins "$CHIP"; then
+    echo "Discovered:      $INT3472, sensor on i2c-$BUS, $CHIP," \
+         "pins handshake=$PIN_HANDSHAKE reset=$PIN_RESET"
+else
+    echo "!! Could not determine all hardware values (see messages above)."
+    echo "   Set them in /etc/camera-fw-workaround.conf (README, \"Other models\")."
+    gate=1
+fi
+rm -rf "$CAMERA_RUN_DIR"
+if [ -n "$gate" ] && [ -z "$FORCE" ]; then
+    echo
+    echo "Refusing to install. Read \"Other models\" in the README, verify the values"
+    echo "above against your DSDT, then re-run with: sudo ./install.sh --force"
+    exit 1
+fi
+
 # --- install -----------------------------------------------------------------
 install -d /usr/local/lib/camera-workaround
 install -m 0644 "$DIR/camera-cvs-check.sh"         /usr/local/lib/camera-workaround/camera-cvs-check.sh
+install -m 0644 "$DIR/camera-discover.sh"          /usr/local/lib/camera-workaround/camera-discover.sh
 install -m 0644 "$DIR/99-svp7500-camera.rules"     /etc/udev/rules.d/99-svp7500-camera.rules
 udevadm control --reload 2>/dev/null || true
 install -m 0755 "$DIR/camera-sensor-retry.sh"      /usr/local/sbin/camera-sensor-retry.sh

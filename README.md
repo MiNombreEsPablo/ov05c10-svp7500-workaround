@@ -28,6 +28,12 @@ ov05c10 i2c-OVTI05C1:00: endpoint node not found
 (The USB port number may differ.) After that, nothing but a reboot recovers
 the camera.
 
+Check your bridge firmware version (it is the USB `bcdDevice`):
+
+```
+lsusb -v -d 06cb:0701 2>/dev/null | grep bcdDevice    # 84.89 = affected
+```
+
 ## What this does
 
 The firmware crash only happens when the sensor is in the electrical state it
@@ -41,9 +47,10 @@ The installer sets up:
    boot (the sensor often loses a boot race against the bridge and fails its
    first probe with `-110`).
 2. **`camera-fw-workaround.service`** — the actual fix: waits for the sensor
-   to bind, detaches the kernel camera stack, power-cycles the sensor via
-   GPIO, and reattaches the driver. Resident `gpioset` processes owned by this
-   service hold the sensor's power lines from then on.
+   to bind, works out the hardware-specific values (see below), detaches the
+   kernel camera stack, power-cycles the sensor via GPIO, and reattaches the
+   driver. Resident `gpioset` processes owned by this service hold the
+   sensor's power lines from then on.
 3. **A udev rule** that keeps USB autosuspend off for the SVP7500 bridge
    (the firmware also wedges when resuming from autosuspend).
 4. **A drop-in on `v4l2-relayd@.service`** (if v4l2-relayd is installed) so
@@ -62,16 +69,34 @@ The installer sets up:
 The whole dance takes a few seconds during boot; afterwards the camera just
 works.
 
+## Tested on
+
+Everything here was validated end-to-end on **one** machine:
+
+| | |
+|---|---|
+| Laptop | Dell Pro 14 Plus PB14250 (SKU 0CE8), BIOS 2.20.1 |
+| Bridge | Synaptics SVP7500 (06cb:0701), firmware 84.89 |
+| Distro | Fedora 44 (July 2026) and Fedora 45 (December 2026) |
+| Kernel | 7.1.x – 7.3.8 (Fedora), with and without in-tree `intel_cvs` |
+| Camera stack | RPM Fusion `akmod-intel-ipu6` 20260819, `ipu6-camera-hal` 20260925, `v4l2-relayd` 0.2.0, `libgpiod` 2.2 |
+
+Reports from other machines (working or not) are very welcome — please
+include the output of `sudo /usr/local/sbin/camera-fw-workaround.sh --check`.
+
 ## Requirements
 
-- The affected hardware (the installer checks for the `OVTI05C1` ACPI device
-  and refuses to install elsewhere).
+- The affected hardware: an OV05C10 sensor (`OVTI05C1` ACPI device) behind
+  an SVP7500 bridge. The installer refuses machines without them. On models
+  other than the validated one, or with bridge firmware not known to be
+  affected, it stops and asks you to check (see [Other models](#other-models)).
 - A working Intel IPU6 camera stack with the `ov05c10` and `usbio` drivers —
   i.e. the camera already *detects*, it just crashes on streaming.
   On Fedora that's RPM Fusion's `akmod-intel-ipu6`; on Ubuntu the OEM IPU6
   packages.
-- `gpioset` from **libgpiod v2** (`libgpiod-utils` on Fedora, `gpiod` on
-  Ubuntu ≥ 24.04) and `i2ctransfer` (`i2c-tools`).
+- `gpioset`/`gpioinfo` from **libgpiod v2** (`libgpiod-utils` on Fedora,
+  `gpiod` on Ubuntu ≥ 24.04) and `i2ctransfer` (`i2c-tools`). Only tested
+  on Fedora; the Ubuntu package names are untested.
 - systemd.
 - **`intel_cvs` must not be blacklisted.** Newer kernels (Fedora ≥ 7.1.13)
   ship an in-tree `intel_cvs` driver that adds an "Intel CVS" step between
@@ -89,13 +114,55 @@ cd ov05c10-svp7500-workaround
 sudo ./install.sh
 ```
 
-The installer also applies the workaround to the running boot, so the camera
-should work immediately — test it with any camera app (pick
+The installer first prints the model, bridge firmware and the hardware
+values it found, and refuses to continue on an unvalidated setup unless you
+pass `--force`. It also applies the workaround to the running boot, so the
+camera should work immediately — test it with any camera app (pick
 **"Intel MIPI Camera"**), or:
 
 ```
 systemctl status camera-fw-workaround   # should be active (exited), SUCCESS in the log
+sudo /usr/local/sbin/camera-fw-workaround.sh --check   # only prints the values it uses
 ```
+
+## Other models
+
+The workaround needs a few values that depend on how the laptop wires the
+sensor. It works them out like this, in order of precedence:
+
+1. **`/etc/camera-fw-workaround.conf`**, if you set them there (template:
+   `src/camera-fw-workaround.conf.example`).
+2. **The validated values**, on a validated model (currently only the
+   PB14250). A disagreement with what the kernel reports is logged, not
+   acted on.
+3. **Runtime discovery** on any other model:
+   - *INT3472 device* (sensor power control): the only `INT3472` that ACPI
+     reports as present. Several present (multi-camera designs) → you must
+     set `INT3472_DEV`.
+   - *I2C bus*: taken from where the sensor's I2C device sits in sysfs.
+   - *Power and reset pins*: read from the kernel's GPIO consumer labels
+     (`gpioinfo`) while INT3472 and the sensor driver still hold the lines —
+     the power line is the one INT3472 uses for its `dvdd`/`avdd` regulator,
+     the reset line the one the sensor driver requested as `reset`. Both must
+     be found unambiguously; the result is cached in `/run` for later
+     restarts of the service in the same boot.
+
+If any value can't be determined, the service **stops before touching the
+sensor** (the camera stays in its stock state) and logs what is missing.
+
+To verify the values against your firmware before trusting them:
+
+```
+sudo cat /sys/firmware/acpi/tables/DSDT > dsdt.dat && iasl -d dsdt.dat   # acpica-tools
+```
+
+In `dsdt.dsl`, find the device whose `_HID` is `INT3472` and which the
+sensor (`OVTI05C1`) lists in its `_DEP`. Its `_DSM` returns one 32-bit entry
+per GPIO: byte 0 is the type (`0x12` = handshake / power), byte 1 the pin
+on the bridge. On the PB14250 these are `0x01000112` (pin 1, handshake)
+and `0x01001102` (pin 17, reset). Then run `sudo ./install.sh --force` and
+check with `--check`. Toggling the wrong pins can drive unrelated lines,
+so don't guess.
 
 ## Uninstall
 
@@ -129,9 +196,10 @@ that reboot the stock crashing behavior is back.
 - Hiding the raw IPU6 nodes relies on systemd-logind `uaccess` ACLs (the
   default on Fedora/Ubuntu desktops). If your user is in the `video` group,
   it can still open them through group permissions.
-- Some values are specific to the Dell PB14250 wiring (`INT3472:0c`, the
-  `usbio-i2c.1` adapter, GPIO pins 1 and 17). Check them against your
-  DSDT if you have a different model with the same parts.
+- The power-cycle sequence and its timings were only validated on the
+  PB14250 with bridge firmware 84.89. On other models the values are
+  discovered or configured (see [Other models](#other-models)), but the
+  sequence itself is unverified there.
 
 ## Troubleshooting
 
@@ -143,6 +211,10 @@ that reboot the stock crashing behavior is back.
   update ipu6-camera-hal (≥ 20260925).
 - **"sensor never bound"**: the bridge wedged at boot and the retries did
   not recover it — reboot.
+- **"giving up before touching the sensor"**: a hardware value could not be
+  determined; the log line before it says which. Set it in
+  `/etc/camera-fw-workaround.conf`, then
+  `sudo systemctl restart camera-fw-workaround v4l2-relayd`.
 - **Many "ipu6" entries (or a "Built-in Front Camera") in an app's camera
   list**: the raw IPU6 nodes are still accessible to your user. Check that
   `/etc/udev/rules.d/71-hide-ipu6-raw.rules` exists (it is skipped when

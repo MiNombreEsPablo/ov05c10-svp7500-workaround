@@ -16,16 +16,43 @@
 # live in this service's cgroup, so `systemctl stop camera-fw-workaround`
 # cuts sensor power — don't stop it while the camera is in use.
 #
+# Hardware-specific values (INT3472 device, I2C bus, gpiochip, power/reset
+# pins) come from camera-discover.sh: config file > validated model > runtime
+# discovery. If they can't be determined, it stops before touching anything.
+#
 # Runs as root from camera-fw-workaround.service.
+# `camera-fw-workaround.sh --check` only discovers and prints the values.
 set -u
 
-PIN_HANDSHAKE=1   # VGPO pin 1, type 0x12 handshake/dvdd (from DSDT _DSM)
-PIN_RESET=17      # VGPO pin 17, type 0x02 (inert for power, kept for parity)
 SENSOR_DIR=/sys/bus/i2c/drivers/ov05c10/i2c-OVTI05C1:00
+LIB=${CAMERA_LIB_DIR:-/usr/local/lib/camera-workaround}
+CHECK_ONLY=""; [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
 log() { echo "camera-fw-workaround: $*"; }
 
-. /usr/local/lib/camera-workaround/camera-cvs-check.sh
+. "$LIB/camera-cvs-check.sh"
+. "$LIB/camera-discover.sh"
+# Optional overrides: INT3472_DEV, SENSOR_I2C_BUS, SENSOR_GPIOCHIP,
+# PIN_HANDSHAKE, PIN_RESET (see README, "Other models").
+# shellcheck disable=SC1091
+[ -r /etc/camera-fw-workaround.conf ] && . /etc/camera-fw-workaround.conf
+
+# discover: resolve everything hardware-specific; no side effects on hardware.
+discover() {
+    INT3472=$(find_int3472) || { log "INT3472 device not determinable"; return 1; }
+    BUS=$(find_sensor_bus)  || { log "sensor i2c bus not found"; return 1; }
+    CHIP=$(find_gpiochip)   || { log "bridge gpiochip not found"; return 1; }
+    resolve_pins "$CHIP"    || { log "sensor power/reset pins not determinable"; return 1; }
+    log "model '$(product_name)', bridge fw $(bridge_fw || echo '?'), $INT3472," \
+        "i2c-$BUS, $CHIP, pins handshake=$PIN_HANDSHAKE reset=$PIN_RESET"
+}
+
+if [ -n "$CHECK_ONLY" ]; then
+    discover || exit 1
+    is_validated_model || log "note: model not in the validated list"
+    is_affected_fw || log "note: bridge firmware not in the known-affected list"
+    exit 0
+fi
 
 # -- 0. fail fast if intel_cvs is blocked: the sensor can never appear -------
 cvs_check || { log "intel_cvs blocked — giving up"; exit 1; }
@@ -41,26 +68,21 @@ for i in $(seq 1 120); do
     sleep 2
 done
 [ -z "$bound" ] && { log "sensor never bound (boot wedge unrecovered) — giving up"; exit 1; }
+
+# -- 1b. resolve hardware values while INT3472/sensor still hold their GPIOs --
+# (the kernel's consumer labels are what discovery reads). Nothing has been
+# touched yet: if this fails, the camera is left in its stock state.
+discover || { log "giving up before touching the sensor"; exit 1; }
 log "sensor bound after boot; detaching kernel stack"
 
-# -- 2. detach: sensor module out, int3472 unbound (one-way per boot) --------
+# -- 2. detach: sensor driver out, int3472 unbound (one-way per boot) --------
 echo i2c-OVTI05C1:00 > /sys/bus/i2c/drivers/ov05c10/unbind || { log "sysfs unbind ov05c10 failed"; exit 1; }
-if [ -e /sys/bus/platform/drivers/int3472-discrete/INT3472:0c ]; then
-    echo INT3472:0c > /sys/bus/platform/drivers/int3472-discrete/unbind 2>/dev/null \
+if [ -e "/sys/bus/platform/drivers/int3472-discrete/$INT3472" ]; then
+    echo "$INT3472" > /sys/bus/platform/drivers/int3472-discrete/unbind 2>/dev/null \
         || { log "int3472 unbind failed"; exit 1; }
 fi
 
 # -- 3. GPIO power-cycle -> fresh POR sensor state ----------------------------
-BUS=""
-for d in /sys/class/i2c-dev/i2c-*; do
-    [ "$(cat "$d/name" 2>/dev/null)" = "usbio-i2c.1" ] && BUS=$(basename "$d" | cut -d- -f2)
-done
-[ -z "$BUS" ] && { log "usbio-i2c.1 adapter not found"; exit 1; }
-CHIP=""
-for c in /sys/bus/gpio/devices/gpiochip*; do
-    readlink -f "$c" | grep -q usbio && CHIP=$(basename "$c")
-done
-[ -z "$CHIP" ] && { log "usbio gpiochip not found"; exit 1; }
 
 chipid() { i2ctransfer -y "$BUS" w2@0x10 0xfd 0x00 w1@0x10 0x00 r4@0x10 2>&1; }
 
@@ -88,6 +110,20 @@ for i in $(seq 1 15); do
     sleep 2
 done
 [ -z "$bound" ] && { log "sensor did not rebind after cycle"; exit 1; }
+
+# -- 5. make sure the IPU6 PSYS driver is loaded before the relay starts -------
+# On the first boot after a kernel update, akmods builds intel_ipu6_psys only
+# after the IPU6 was probed, so udev never autoloads it and the camera HAL fails
+# with "Failed to open PSYS" (no picture). ov05c10 ships in the same package, so
+# once the sensor has bound the module is installed. Load only, never unload:
+# hot-removing psys crashes the kernel. Not fatal: libcamera works without it.
+if [ ! -d /sys/module/intel_ipu6_psys ]; then
+    if modprobe intel_ipu6_psys; then
+        log "loaded intel_ipu6_psys (was not autoloaded at boot)"
+    else
+        log "warning: could not load intel_ipu6_psys; icamerasrc/v4l2-relayd will give no picture"
+    fi
+fi
 
 log "SUCCESS — camera ready (fresh-cycled sensor, int3472 unbound, power held by gpioset)"
 exit 0
