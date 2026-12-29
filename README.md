@@ -83,7 +83,7 @@ Everything here was validated end-to-end on **one** machine:
 | Laptop | Dell Pro 14 Plus PB14250 (SKU 0CE8), BIOS 2.20.1 |
 | Bridge | Synaptics SVP7500 (06cb:0701), firmware 84.89 |
 | Distro | Fedora 44 (July 2026) and Fedora 45 (December 2026) |
-| Kernel | 7.1.x – 7.3.8 (Fedora), with and without in-tree `intel_cvs` |
+| Kernel | 7.1.x – 7.3.11 (Fedora), with and without in-tree `intel_cvs` |
 | Camera stack | RPM Fusion `akmod-intel-ipu6` 20260819, `ipu6-camera-hal` 20260925, `v4l2-relayd` 0.2.0, `libgpiod` 2.2 |
 
 Reports from other machines (working or not) are very welcome — please
@@ -257,7 +257,29 @@ power-on-reset state from kernel boot power-up; after a userspace GPIO
 power-cycle (bridge VGPO pin 1 = handshake/dvdd, pin 17 = reset, decoded
 from the DSDT `_DSM`), the same full sequence streams fine.
 
-Bonus finding from the same investigation: the in-tree `usbio` driver has a
+### Second failure mode: timeout after a good startup
+
+Seen once so far (2026-12-29, kernel 7.3.11, fw 84.89). The power-cycle had
+logged SUCCESS, but about four minutes later, probably when an app opened the
+camera, the bridge timed out and there was no picture:
+
+```
+usbio-bridge 3-4:1.0: Bulk out failed: -110
+ov05c10 i2c-OVTI05C1:00: Error reading reg 0x0035: -110
+ov05c10 i2c-OVTI05C1:00: failed to read VTS
+ov05c10 i2c-OVTI05C1:00: Runtime PM usage count underflow!
+ov05c10 i2c-OVTI05C1:00: Error writing reg 0x00fd: -110
+```
+
+This is not the crash described above: the bridge stays on the USB bus (same
+device number, no `USB disconnect`, `-110` instead of `-71`), and restarting
+`camera-fw-workaround` and the relay recovers it without a reboot. The root
+cause is unknown. The same `-110` errors *before* the SUCCESS line are routine
+boot noise, which is why `camera-watchdog` only reacts to later ones.
+
+### Kernel Oops in `usbio`
+
+Bonus finding from the July 2026 investigation: the in-tree `usbio` driver has a
 NULL-pointer Oops in `usbio_bulk_msg` when an I2C transfer races the USB
 disconnect — you may see that Oops in logs from before installing this
 workaround.
