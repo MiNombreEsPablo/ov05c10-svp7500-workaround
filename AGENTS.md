@@ -8,7 +8,7 @@ A boot-time workaround (shell scripts + systemd units, no compiled code, no buil
 
 ## Commands
 
-There is no build. `./tests/test-discover.sh` runs offline tests of the hardware discovery (fake sysfs + fake `gpioinfo`, no root). Everything else needs the affected hardware:
+There is no build. `./tests/test-discover.sh` runs offline tests of the hardware discovery (fake sysfs + fake `gpioinfo`, no root); `./tests/test-watchdog.sh` tests the watchdog against stubbed `systemctl`/`journalctl`. Everything else needs the affected hardware:
 
 - `sudo /usr/local/sbin/camera-fw-workaround.sh --check` (or `CAMERA_LIB_DIR=src bash src/camera-fw-workaround.sh --check` from the repo, works without root on the validated model) — prints the discovered values, touches nothing.
 - `sudo ./install.sh [--force]` — installs scripts to `/usr/local/sbin/`, units to `/etc/systemd/system/`, enables and starts them (applies to the running boot, no reboot needed).
@@ -21,11 +21,12 @@ Since editing `src/` does not affect the installed copies, re-run `sudo ./instal
 
 ## Architecture
 
-Three cooperating systemd pieces, strictly ordered (plus two udev rules, see below):
+Four cooperating systemd pieces, strictly ordered (plus two udev rules, see below):
 
 1. `camera-sensor-retry.service` → `src/camera-sensor-retry.sh`: retries `modprobe ov05c10` at boot because the sensor often loses a probe race against the bridge (-110). Must only ever touch the sensor module — never hot-remove IPU6/psys.
 2. `camera-fw-workaround.service` → `src/camera-fw-workaround.sh`: the actual fix. Waits for the sensor to bind, detaches `ov05c10` via sysfs unbind (not `modprobe -r`, which can fail "module in use" at boot), unbinds `int3472-discrete`, GPIO power-cycles the sensor via the bridge's gpiochip (pin 1 = handshake/dvdd, pin 17 = reset, decoded from the DSDT `_DSM`), verifies via I2C chip-id read (expects `0x43…`), re-binds the driver.
 3. `src/v4l2-relayd-wait.conf`: drop-in on the `v4l2-relayd@.service` *template* (not the stub `v4l2-relayd.service`, which only groups instances via PartOf) so no app can open the camera before step 2 finishes.
+4. `camera-watchdog.service` → `src/camera-watchdog.sh`: follows the kernel log and restarts step 2 plus the relay when `ov05c10` logs a `-110` register error *after* step 2 last succeeded. Must have no `Requires=`/`PartOf=` on step 2 (its own restart would kill it). Must never act after a bridge disconnect/`-71` (reboot-only state, kernel oops risk), and must stay rate-limited.
 
 udev rules: `src/99-svp7500-camera.rules` (USB autosuspend off for the bridge) and `src/71-hide-ipu6-raw.rules` (drops `uaccess` from the raw IPU6 ISYS video nodes and the ipu6 media device so desktop apps only see the relay's "Intel MIPI Camera"). The 71 rule is installed **only with the v4l2-relayd drop-in**: without the relay, libcamera in the user session needs those nodes. Its number is load-bearing (after 70-uaccess, before 73-seat-late).
 

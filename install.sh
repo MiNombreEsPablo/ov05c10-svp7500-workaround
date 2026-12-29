@@ -108,8 +108,10 @@ install -m 0755 "$DIR/camera-sensor-retry.sh"      /usr/local/sbin/camera-sensor
 install -m 0755 "$DIR/camera-fw-workaround.sh"     /usr/local/sbin/camera-fw-workaround.sh
 install -m 0644 "$DIR/camera-sensor-retry.service" /etc/systemd/system/camera-sensor-retry.service
 install -m 0644 "$DIR/camera-fw-workaround.service" /etc/systemd/system/camera-fw-workaround.service
+install -m 0755 "$DIR/camera-watchdog.sh"          /usr/local/sbin/camera-watchdog.sh
+install -m 0644 "$DIR/camera-watchdog.service"     /etc/systemd/system/camera-watchdog.service
 
-units="camera-sensor-retry.service camera-fw-workaround.service"
+units="camera-sensor-retry.service camera-fw-workaround.service camera-watchdog.service"
 
 if systemctl list-unit-files --no-legend 'v4l2-relayd*' 2>/dev/null | grep -q v4l2-relayd; then
     install -d /etc/systemd/system/v4l2-relayd@.service.d
@@ -158,6 +160,8 @@ if ! systemctl is-active --quiet camera-fw-workaround.service; then
     systemctl start camera-fw-workaround.service
     [ -n "$have_relay" ] && systemctl start v4l2-relayd.service
 fi
+# Always restarted, to pick up a new version; it holds no camera resources.
+systemctl restart camera-watchdog.service
 
 echo
 echo "Installed and active. Check:   systemctl status camera-fw-workaround"

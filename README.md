@@ -65,6 +65,11 @@ The installer sets up:
    Front Camera" (washed-out, sepia colors) that competes with the relay for
    the sensor. The rule only removes the per-user (`uaccess`) ACLs; the relay
    and the workaround run as root and are unaffected.
+6. **`camera-watchdog.service`** — follows the kernel log and repeats the
+   power-cycle if the bridge times out (`-110`) *after* a good startup, which
+   otherwise leaves the camera without a picture. It stops after 3 recoveries
+   within an hour, and leaves a bridge that dropped off USB alone (that needs a
+   reboot).
 
 The whole dance takes a few seconds during boot; afterwards the camera just
 works.
@@ -214,6 +219,11 @@ that reboot the stock crashing behavior is back.
   `intel_ipu6_psys` too late for it to autoload. The workaround loads it before
   the relay starts; to recover by hand:
   `sudo modprobe intel_ipu6_psys && sudo systemctl restart v4l2-relayd@icamerasrc`.
+- **No picture although `camera-fw-workaround` says SUCCESS**, with
+  `ov05c10 ... Error reading reg ...: -110` in `journalctl -k`: the bridge timed
+  out when the camera was opened. The watchdog should recover it within seconds
+  (`journalctl -u camera-watchdog`); turn the camera off and on in the app. By
+  hand: `sudo systemctl restart camera-fw-workaround v4l2-relayd@icamerasrc`.
 - **"sensor never bound"**: the bridge wedged at boot and the retries did
   not recover it — reboot.
 - **"giving up before touching the sensor"**: a hardware value could not be

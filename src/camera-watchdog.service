@@ -1,0 +1,15 @@
+# Repeats the sensor power-cycle if the bridge times out after a good startup.
+# Only After=, no Requires=/PartOf=: the watchdog restarts camera-fw-workaround
+# itself, and any such dependency would make that restart kill the watchdog.
+[Unit]
+Description=Recover the OV05C10 camera after SVP7500 bridge timeouts
+After=camera-fw-workaround.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/camera-watchdog.sh
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
